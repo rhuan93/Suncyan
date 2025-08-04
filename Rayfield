@@ -1,0 +1,326 @@
+-- Ultimate Volleyball - Módulo para integração Rayfield HUB
+-- NÃO cria interface. Só define funções para chamar no seu Rayfield.
+-- Basta importar e usar as funções (veja exemplos nas linhas finais).
+
+if not game:IsLoaded() then game.Loaded:Wait() end
+
+-- Variáveis internas
+local player = game.Players.LocalPlayer
+local char = player.Character or player.CharacterAdded:Wait()
+local humanoid = char:WaitForChild("Humanoid")
+local humanoidRoot = char:WaitForChild("HumanoidRootPart")
+local characteristics = char:WaitForChild("Characteristics")
+local data = player:WaitForChild("Data")
+local gui = player:WaitForChild("PlayerGui")
+local debris = game:GetService("Debris")
+local UIS = game:GetService("UserInputService")
+
+-- Config default (pode sobrescrever ao criar HUB)
+_G.UVB_SETTINGS = _G.UVB_SETTINGS or {
+    cooldown = true,
+    powerbar = true,
+    hitbox = true,
+    hud = true,
+    gravidade_custom = false,
+    speed = 16,
+    jump = 50,
+    noclip = false,
+    auto_spike = false,
+    auto_jump = false,
+}
+
+-- Cooldown helpers
+local function getCooldownBase(skill)
+    if skill == "Spike" or skill == "Bump" then
+        if data.Title.Value == "Achillies' Approval" then return 210 end
+        return 250
+    elseif skill == "Set" or skill == "BackSet" then
+        return 60
+    elseif skill == "Serve" then
+        return 30
+    elseif skill == "Jump" then
+        return 15
+    end
+    return 100
+end
+local function getCooldown(skill)
+    local base = getCooldownBase(skill)
+    if characteristics:FindFirstChild("Relentless") then
+        base = base / 1.85
+    end
+    local breakthrough = data:FindFirstChild("Breakthrough") and data.Breakthrough.Value or 0
+    return base / (1 + breakthrough / 9)
+end
+local function startCooldown(skill)
+    if not _G.UVB_SETTINGS.cooldown then return true end
+    local cdName = skill.."CD"
+    if not player:FindFirstChild(cdName) then
+        local cdVal = Instance.new("NumberValue")
+        cdVal.Name = cdName
+        cdVal.Value = tick() + math.round(getCooldown(skill))
+        cdVal.Parent = player
+        task.delay(cdVal.Value - tick(), function()
+            if cdVal and cdVal.Parent then cdVal:Destroy() end
+        end)
+        return true
+    end
+    return false
+end
+
+-- PowerBar/HUD
+local powerMax, staminaMax, jumpMax = 10, (char.RecieveStaminaMax and char.RecieveStaminaMax.Value or 100), (char.JumpStrengthMax and char.JumpStrengthMax.Value or 10)
+local power, stamina, jump = 0, staminaMax, 0
+
+local powerBar, staminaBar, jumpBar
+if _G.UVB_SETTINGS.hud then
+    local function makeBar(name, color, pos)
+        local screenGui = Instance.new("ScreenGui", gui)
+        screenGui.Name = name.."Bar"
+        local frame = Instance.new("Frame", screenGui)
+        frame.Size = UDim2.new(0,200,0,24)
+        frame.Position = UDim2.new(pos[1],0,pos[2],0)
+        frame.BackgroundColor3 = Color3.fromRGB(30,30,30)
+        frame.BorderSizePixel = 2
+        frame.BorderColor3 = Color3.fromRGB(80,80,80)
+        local meter = Instance.new("Frame", frame)
+        meter.Name = "Meter"
+        meter.BackgroundColor3 = color
+        meter.Size = UDim2.new(0,0,1,0)
+        meter.BorderSizePixel = 0
+        local label = Instance.new("TextLabel", frame)
+        label.Size = UDim2.new(1,0,1,0)
+        label.BackgroundTransparency = 1
+        label.TextColor3 = Color3.new(1,1,1)
+        label.TextScaled = true
+        label.Font = Enum.Font.GothamBold
+        label.Text = name
+        return {
+            gui = screenGui,
+            frame = frame,
+            meter = meter,
+            label = label
+        }
+    end
+    powerBar = makeBar("Power", Color3.fromRGB(255, 127, 39), {0.4,0.95})
+    staminaBar = makeBar("Stamina", Color3.fromRGB(127,255,127), {0.4,0.89})
+    jumpBar = makeBar("Jump", Color3.fromRGB(127,127,255), {0.4,0.83})
+    spawn(function()
+        while true do
+            wait(0.05)
+            powerBar.meter.Size = UDim2.new(power/powerMax, 0, 1, 0)
+            powerBar.label.Text = "Power: "..math.floor(power).."/"..powerMax
+            local s = char:FindFirstChild("RecieveStamina") and char.RecieveStamina.Value or staminaMax
+            staminaBar.meter.Size = UDim2.new(s/staminaMax, 0, 1, 0)
+            staminaBar.label.Text = "Stamina: "..math.floor(s).."/"..staminaMax
+            jumpBar.meter.Size = UDim2.new(jump/jumpMax, 0, 1, 0)
+            jumpBar.label.Text = "Jump: "..math.floor(jump).."/"..jumpMax
+        end
+    end)
+end
+
+-- Hitbox avançado
+local function createHitbox(skill, force)
+    if not _G.UVB_SETTINGS.hitbox then return end
+    local hitbox = Instance.new("Part", workspace)
+    hitbox.Name = "Hitbox"
+    hitbox.Transparency = 0.4
+    hitbox.Size = Vector3.new(2 + force/5,2 + force/8,2 + force/10)
+    hitbox.Color = Color3.fromRGB(255, 100 + math.random(0,100), 50 + math.random(0,100))
+    hitbox.CanCollide = false
+    hitbox.Anchored = false
+    hitbox.CanTouch = true
+    hitbox.Massless = true
+    hitbox.CastShadow = false
+    local weld = Instance.new("Weld", hitbox)
+    weld.Part0 = hitbox
+    weld.Part1 = humanoidRoot
+    weld.C1 = CFrame.new(0,2,-2)
+    local speed = 30 + force * 2
+    local attacker = player.Name
+    debris:AddItem(hitbox, 0.3)
+    hitbox.Touched:Connect(function(part)
+        if part and part:FindFirstChild("IsBall") and part.Name == "Ball" then
+            print(
+                "[HITBOX] Atacante:", attacker, 
+                "| Skill:", skill, 
+                "| Força:", force,
+                "| Velocidade:", speed, 
+                "| Cor:", tostring(hitbox.Color), 
+                "| Tempo Vida: 0.3s"
+            )
+            hitbox.BrickColor = BrickColor.Random()
+            hitbox.Transparency = 0.7
+            hitbox.Size = hitbox.Size * 0.8
+            debris:AddItem(hitbox, 0.05)
+        end
+    end)
+end
+
+-- Função principal para ativar habilidades
+function activateSkill(skill)
+    if not startCooldown(skill) then return end
+    if skill == "Spike" or skill == "Bump" then
+        if _G.UVB_SETTINGS.powerbar then
+            power = 0
+            for i=1,powerMax*4 do
+                wait(0.025)
+                power = math.min(powerMax, power + 0.25)
+            end
+        else
+            power = powerMax
+        end
+        createHitbox(skill, power)
+        print("[UVB] "..skill.." ativado com força "..power)
+        power = 0
+    elseif skill == "Set" or skill == "BackSet" or skill == "Serve" then
+        print("[UVB] "..skill.." ativado!")
+    elseif skill == "Jump" then
+        if _G.UVB_SETTINGS.powerbar then
+            jump = 0
+            for i=1,math.floor(jumpMax*4) do
+                wait(0.025)
+                jump = math.min(jumpMax, jump + 0.25)
+            end
+        else
+            jump = jumpMax
+        end
+        print("[UVB] Jump ativado com força "..jump)
+        jump = 0
+    end
+end
+
+-- NoClip, Speed, HighJump, Gravidade customizada
+function toggleNoClip(on)
+    _G.UVB_SETTINGS.noclip = on
+    if on then
+        spawn(function()
+            while _G.UVB_SETTINGS.noclip do
+                wait()
+                for _,v in pairs(char:GetDescendants()) do
+                    if v:IsA("BasePart") and v.CanCollide then v.CanCollide = false end
+                end
+            end
+        end)
+    end
+end
+
+function setSpeed(val)
+    _G.UVB_SETTINGS.speed = val
+    humanoid.WalkSpeed = val
+end
+
+function setJump(val)
+    _G.UVB_SETTINGS.jump = val
+    humanoid.JumpPower = val
+end
+
+function toggleGravidadeCustom(on)
+    _G.UVB_SETTINGS.gravidade_custom = on
+    if on then
+        spawn(function()
+            while _G.UVB_SETTINGS.gravidade_custom do wait()
+                local vy = humanoidRoot.Velocity.Y
+                if vy > 0.1 and humanoid:GetState() ~= Enum.HumanoidStateType.Seated then
+                    humanoidRoot.Velocity = Vector3.new(humanoidRoot.Velocity.X, vy * 0.60, humanoidRoot.Velocity.Z)
+                elseif vy < -0.1 and humanoid:GetState() ~= Enum.HumanoidStateType.Seated then
+                    humanoidRoot.Velocity = Vector3.new(humanoidRoot.Velocity.X, vy * 1.85, humanoidRoot.Velocity.Z)
+                end
+            end
+        end)
+    end
+end
+
+-- Auto Spike/Jump
+function toggleAutoSpike(on)
+    _G.UVB_SETTINGS.auto_spike = on
+    if on then
+        spawn(function()
+            while _G.UVB_SETTINGS.auto_spike do
+                wait(0.2)
+                activateSkill("Spike")
+            end
+        end)
+    end
+end
+
+function toggleAutoJump(on)
+    _G.UVB_SETTINGS.auto_jump = on
+    if on then
+        spawn(function()
+            while _G.UVB_SETTINGS.auto_jump do
+                wait(0.2)
+                activateSkill("Jump")
+            end
+        end)
+    end
+end
+
+-- Exemplo de bind PC (opcional, pode remover e usar só no HUB)
+UIS.InputBegan:Connect(function(input, gpe)
+    if gpe then return end
+    if input.KeyCode == Enum.KeyCode.E then activateSkill("Spike") end
+    if input.KeyCode == Enum.KeyCode.Q then activateSkill("Set") end
+    if input.KeyCode == Enum.KeyCode.Z then activateSkill("BackSet") end
+    if input.KeyCode == Enum.KeyCode.X then activateSkill("Serve") end
+    if input.KeyCode == Enum.KeyCode.Space then activateSkill("Jump") end
+end)
+
+-- Exemplo de bind mobile (opcional, pode remover e usar só no HUB)
+local mobileGui = gui:FindFirstChild("MobileSupportSmall") or gui:FindFirstChild("MobileSupport")
+if mobileGui then
+    local bind = {
+        SpikeOrBump = "Spike",
+        Set = "Set",
+        BackSet = "BackSet",
+        Serve = "Serve",
+        Jump = "Jump"
+    }
+    for btnName,skill in pairs(bind) do
+        if mobileGui:FindFirstChild(btnName) then
+            local btn = mobileGui[btnName]
+            btn.MouseButton1Click:Connect(function()
+                activateSkill(skill)
+            end)
+        end
+    end
+end
+
+print("[UVB] Módulo carregado! Pronto para Rayfield. Chame as funções conforme seu HUB.")
+
+--[[
+=== EXEMPLOS DE USO NO HUB ===
+
+MainTab:CreateButton({
+  Name = "Spike",
+  Callback = function()
+    activateSkill("Spike")
+  end
+})
+
+ExtraTab:CreateToggle({
+  Name = "NoClip",
+  CurrentValue = false,
+  Callback = function(val)
+    toggleNoClip(val)
+  end
+})
+
+ExtraTab:CreateSlider({
+  Name = "Speed",
+  Range = {16,100},
+  CurrentValue = 16,
+  Callback = function(val)
+    setSpeed(val)
+  end
+})
+
+ExtraTab:CreateToggle({
+  Name = "Gravidade Customizada",
+  CurrentValue = false,
+  Callback = function(val)
+    toggleGravidadeCustom(val)
+  end
+})
+
+-- E assim por diante!
+]]
